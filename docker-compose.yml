@@ -1,0 +1,21 @@
+services:
+  chatroom:
+    build: .
+    container_name: youyou-chatroom
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      MAX_USERS: ${MAX_USERS:-200}
+      MAX_MESSAGES_PER_MINUTE: ${MAX_MESSAGES_PER_MINUTE:-24}
+      HISTORY_LIMIT: ${HISTORY_LIMIT:-80}
+    ports:
+      - "127.0.0.1:${CHAT_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    stop_grace_period: 15s
