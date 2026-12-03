@@ -75,6 +75,7 @@ cd "$APP_DIR"
 
 log '生成环境配置'
 [[ -f .env ]] || { cp .env.example .env; chmod 600 .env; log '已创建 .env（后续部署不会覆盖其他配置）。'; }
+sed -i 's/\r$//' .env   # 兼容在 Windows 上编辑过、带 CRLF 的配置文件
 if [[ -n "$DOMAIN" ]]; then set_env CHAT_BIND 127.0.0.1; else set_env CHAT_BIND 0.0.0.0; fi
 set_env CHAT_PORT "$PORT"
 chmod 600 .env
