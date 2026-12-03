@@ -80,13 +80,27 @@ function applyRoomHeader(roomId) {
 function joinRoom(roomId) {
   if (!myName) { openModal(); return; }
   const target = roomId || currentRoom || safeGet(STORAGE_ROOM) || 'hello';
+  if (!socket.connected) {
+    // 连接尚未就绪时先记下目标房间，连上后自动加入
+    currentRoom = target;
+    updateConnection(false, '正在连接服务器…');
+    toast('正在连接服务器，请稍候…');
+    return;
+  }
+  setJoinPending(true);
   socket.emit('join', { name: myName, room: target }, result => {
+    setJoinPending(false);
     if (!result || !result.ok) { toast(result?.error || '加入失败，请稍后重试'); return; }
     joined = true;
     closeModal();
     setComposerEnabled(true);
     input.focus();
   });
+}
+function setJoinPending(pending) {
+  const button = $('join-button');
+  button.disabled = pending;
+  button.textContent = pending ? '正在进入…' : '进入聊天室 →';
 }
 function switchRoom(roomId) {
   if (!myName) { safeSet(STORAGE_ROOM, roomId); applyRoomHeader(roomId); openModal(); return; }
@@ -98,17 +112,23 @@ function switchRoom(roomId) {
 }
 
 /* ---------- 加入弹窗 ---------- */
-$('join-form').addEventListener('submit', event => {
-  event.preventDefault();
+function submitJoin(event) {
+  if (event) event.preventDefault();
   const name = $('name-input').value.trim().slice(0, 24);
   if (!name) { toast('请先填写昵称'); $('name-input').focus(); return; }
-  if (!$('adult-consent').checked) { toast('请先确认年满 18 周岁'); return; }
+  if (!$('adult-consent').checked) { toast('请先勾选“我已年满 18 周岁”'); return; }
   myName = name;
   safeSet(STORAGE_NAME, myName);
   $('my-name').textContent = myName;
   $('my-avatar').textContent = initials(myName);
   joinRoom(currentRoom);
+}
+$('join-form').addEventListener('submit', submitJoin);
+$('join-button').addEventListener('click', submitJoin);
+$('name-input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submitJoin(); }
 });
+$('adult-consent').addEventListener('change', event => { if (event.target.checked) $('name-input').focus(); });
 $('profile-button').addEventListener('click', () => {
   if (!joined) { openModal(); return; }
   toast(`你好，${myName}，祝你聊得愉快 ♡`);
@@ -162,11 +182,13 @@ function addNotice(text) { const note = document.createElement('div'); note.clas
 /* ---------- Socket 事件 ---------- */
 socket.on('connect', () => {
   updateConnection(true, '已连接');
+  setJoinPending(false);
   if (myName) joinRoom(currentRoom || safeGet(STORAGE_ROOM) || 'hello');
 });
-socket.on('disconnect', () => { joined = false; setComposerEnabled(false); updateConnection(false, '连接中断，正在重连…'); });
+socket.on('disconnect', () => { joined = false; setComposerEnabled(false); setJoinPending(false); updateConnection(false, '连接中断，正在重连…'); });
 socket.on('joined', data => {
   joined = true;
+  setJoinPending(false);
   closeModal();
   setComposerEnabled(true);
   applyRoomHeader(data.room);
@@ -221,7 +243,8 @@ if (SpeechRecognition) {
     $('my-name').textContent = myName;
     $('my-avatar').textContent = initials(myName);
     $('adult-consent').checked = true;
-    if (socket.connected) joinRoom(savedRoom);
+    // socket 可能尚未连接：joinRoom 会等待 connect 事件后再自动加入
+    joinRoom(savedRoom);
   } else {
     openModal();
   }
