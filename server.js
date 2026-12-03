@@ -3,6 +3,7 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const crypto = require('crypto');
+const { CATEGORIES, ROOMS, DEFAULT_ROOM_ID, ROOM_IDS, findRoom } = require('./rooms');
 
 const app = express();
 const server = http.createServer(app);
@@ -32,6 +33,12 @@ app.use((req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0 }));
 app.get('/health', (_req, res) => res.json({ ok: true, users: users.size, rooms: rooms.size }));
 app.get('/ready', (_req, res) => res.status(server.listening ? 200 : 503).json({ ready: server.listening }));
+app.get('/api/rooms', (_req, res) => {
+  res.json({
+    categories: CATEGORIES,
+    rooms: ROOMS.map(room => ({ ...room, online: (rooms.get(room.id) || new Set()).size }))
+  });
+});
 
 function clean(value, max) {
   if (typeof value !== 'string') return '';
@@ -41,6 +48,9 @@ function roomUsers(room) {
   return [...(rooms.get(room) || [])].map(id => users.get(id)).filter(Boolean)
     .map(({ id, name, color }) => ({ id, name, color }));
 }
+function roomCount(room) { return (rooms.get(room) || new Set()).size; }
+function presencePayload(room) { return { room, users: roomUsers(room) }; }
+function broadcastPresence(room) { io.to(room).emit('presence', presencePayload(room)); }
 function leave(socket, announce = true) {
   const user = users.get(socket.id), room = socket.data.room;
   if (!room) return;
@@ -49,32 +59,46 @@ function leave(socket, announce = true) {
     rooms.get(room).delete(socket.id);
     if (!rooms.get(room).size) rooms.delete(room);
     if (announce && user) socket.to(room).emit('notice', { text: `${user.name} 离开了聊天室` });
-    io.to(room).emit('presence', roomUsers(room));
   }
   socket.leave(room);
   users.delete(socket.id);
+  broadcastPresence(room);
 }
 function sendError(socket, code, message) { socket.emit('app:error', { code, message }); }
 
 io.on('connection', socket => {
   socket.on('join', (payload = {}, ack) => {
     const reply = result => { if (typeof ack === 'function') ack(result); else if (!result.ok) sendError(socket, 'JOIN_REJECTED', result.error); };
-    if (socket.data.room) { reply({ ok: true, room: socket.data.room }); return; }
-    if (users.size >= MAX_USERS) { reply({ ok: false, error: '房间人数已满，请稍后再试。' }); return; }
+    const target = findRoom(payload.room) || findRoom(DEFAULT_ROOM_ID);
+    if (!target) { reply({ ok: false, error: '聊天室不存在。' }); return; }
     const name = clean(payload.name, 24) || '新朋友';
-    const requested = clean(payload.room, 32) || '随缘交友';
-    const room = requested;
-    const user = { id: socket.id, name, color: `hsl(${crypto.randomInt(0, 360)} 55% 43%)` };
-    users.set(socket.id, user);
-    socket.data.room = room;
-    socket.data.rate = [];
-    socket.join(room);
-    if (!rooms.has(room)) rooms.set(room, new Set());
-    rooms.get(room).add(socket.id);
-    socket.emit('joined', { room, users: roomUsers(room), history: history.get(room) || [] });
-    socket.to(room).emit('notice', { text: `${name} 加入了聊天室` });
-    io.to(room).emit('presence', roomUsers(room));
-    if (typeof ack === 'function') ack({ ok: true, room });
+
+    // 已在别的房间：先离开旧房间再进入新房间
+    const previous = socket.data.room;
+    if (previous && previous !== target.id) leave(socket, false);
+
+    if (!socket.data.room) {
+      if (users.size >= MAX_USERS) { reply({ ok: false, error: '当前在线人数已满，请稍后再试。' }); return; }
+      users.set(socket.id, { id: socket.id, name, color: `hsl(${crypto.randomInt(0, 360)} 55% 43%)` });
+      socket.data.room = target.id;
+      socket.data.rate = socket.data.rate || [];
+      socket.join(target.id);
+      if (!rooms.has(target.id)) rooms.set(target.id, new Set());
+      rooms.get(target.id).add(socket.id);
+      socket.to(target.id).emit('notice', { text: `${name} 加入了聊天室` });
+    } else {
+      const user = users.get(socket.id);
+      if (user) user.name = name;
+    }
+
+    socket.emit('joined', {
+      room: target.id,
+      roomInfo: target,
+      users: roomUsers(target.id),
+      history: history.get(target.id) || []
+    });
+    broadcastPresence(target.id);
+    reply({ ok: true, room: target.id });
   });
 
   socket.on('chat', (payload = {}, ack) => {
@@ -89,7 +113,7 @@ io.on('connection', socket => {
       reply({ ok: false, error: '发送太频繁，请稍等片刻。' }); return;
     }
     socket.data.rate.push(now);
-    const message = { id: crypto.randomUUID(), user: { id: user.id, name: user.name, color: user.color }, text, time: new Date(now).toISOString() };
+    const message = { id: crypto.randomUUID(), room, user: { id: user.id, name: user.name, color: user.color }, text, time: new Date(now).toISOString() };
     const list = history.get(room) || [];
     list.push(message);
     if (list.length > historyLimit) list.splice(0, list.length - historyLimit);
@@ -102,7 +126,7 @@ io.on('connection', socket => {
   socket.on('leave', () => leave(socket));
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`Youyou chat listening on 0.0.0.0:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`Youyou chat listening on 0.0.0.0:${PORT} (${ROOMS.length} rooms / ${ROOM_IDS.size} ids)`));
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => server.close(() => process.exit(0)));
 }
