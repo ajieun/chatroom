@@ -5,3 +5,65 @@
 .room-empty{font-size:10px;color:#b0b6af;text-align:center;padding:18px 0}
 .room-group-title{position:sticky;top:0;background:var(--paper);z-index:1}
 @media(max-width:850px){.sidebar{width:210px}}
+
+/* ===== v1.4 固定视口布局：左侧栏固定，输入框固定在底部，仅消息区滚动 ===== */
+html,body{height:100%;overflow:hidden}
+.app{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+.sidebar{height:100%;min-height:0;overflow:hidden}
+.main{height:100%;min-height:0;overflow:hidden}
+.top{flex:0 0 auto}
+.chat-layout{flex:1 1 auto;min-height:0;overflow:hidden}
+.messages-wrap{height:100%;min-height:0;overflow:hidden}
+.messages{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto;overscroll-behavior:contain}
+.welcome{flex:0 0 auto}
+.composer{flex:0 0 auto;background:var(--paper)}
+.people{height:100%;overflow-y:auto;flex:0 0 230px}
+.messages-wrap.has-messages .welcome{display:none}
+.room-list{overscroll-behavior:contain}
+
+/* 输入框工具栏与附件 */
+.tool-button{flex:none;border:1px solid #e9ede7;background:#fafbf9;color:#71837a;border-radius:8px;width:36px;height:38px;font-size:14px;cursor:pointer;display:grid;place-items:center;padding:0;font-family:inherit;line-height:1}
+.tool-button:hover{background:#eef3ee}
+.tool-button.active{background:#e6eee7;border-color:#b9cdbd;color:#3f6b50}
+.attachment-bar{display:flex;gap:8px;flex-wrap:wrap;padding:8px 9px;margin-bottom:8px;background:#fff;border:1px solid #e9ebe5;border-radius:10px;max-height:132px;overflow:auto}
+.attachment-bar[hidden]{display:none!important}
+.attachment-chip{display:flex;align-items:center;gap:7px;background:#f5f7f3;border:1px solid #e8ece6;border-radius:8px;padding:5px 7px;font-size:10px;color:#5c6a60;max-width:230px}
+.attachment-chip img{width:34px;height:34px;object-fit:cover;border-radius:6px;flex:none}
+.attachment-chip .attach-icon{width:34px;height:34px;display:grid;place-items:center;background:#e9efea;border-radius:6px;font-size:16px;flex:none}
+.attachment-chip .attach-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+.attachment-chip button{border:0;background:transparent;color:#9aa79c;font-size:14px;cursor:pointer;padding:0 2px;line-height:1}
+.attachment-chip button:hover{color:#b57961}
+
+/* 图片 / 文件 / 代码消息 */
+.msg-image{margin-top:4px}
+.msg-image img{display:block;max-width:min(340px,100%);max-height:300px;border-radius:10px;border:1px solid #e6eae4;cursor:zoom-in;background:#fff}
+.msg-caption{margin-top:6px;font-size:12px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-file{display:flex;align-items:center;gap:9px;background:#fff;border:1px solid #eff0ec;border-radius:10px;padding:9px 11px;text-decoration:none;color:inherit;max-width:330px;margin-top:2px}
+.msg-file:hover{background:#f7f9f5}
+.msg-file .file-icon{font-size:20px;flex:none}
+.msg-file b{display:block;font-size:11px;word-break:break-all;font-weight:600}
+.msg-file small{display:block;color:#9aa39b;font-size:9px;margin-top:2px}
+.msg-code-wrap{position:relative;margin-top:2px}
+.msg-code{margin:0;background:#26332e;color:#e9f0e9;border-radius:10px;padding:12px 14px;font:11.5px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;overflow:auto;max-height:340px;max-width:min(560px,100%);white-space:pre}
+.copy-code{position:absolute;top:6px;right:6px;border:0;border-radius:6px;background:#ffffff1a;color:#dbe6db;font-size:9px;padding:3px 7px;cursor:pointer}
+.copy-code:hover{background:#ffffff2e}
+
+/* 拖拽上传 */
+.drop-overlay{position:fixed;inset:0;z-index:20;background:#26332ecc;display:grid;place-items:center;color:#fff;font-size:15px;backdrop-filter:blur(2px)}
+.drop-overlay[hidden]{display:none!important}
+.drop-overlay div{border:2px dashed #ffffff80;border-radius:16px;padding:34px 48px}
+
+/* 移动端房间选择 */
+.mobile-room-select{display:none;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);height:30px;max-width:140px;font:11px inherit;padding:0 6px}
+
+@media(max-width:650px){
+  .app{height:100dvh;min-height:0}
+  .main{height:100dvh;min-height:0}
+  .top{height:auto;min-height:60px;padding:8px 12px}
+  .chat-layout{flex:1 1 auto;height:auto;min-height:0}
+  .messages-wrap{height:100%}
+  .messages{max-height:none}
+  .composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
+  .tool-button{width:32px}
+  .mobile-room-select{display:block}
+}

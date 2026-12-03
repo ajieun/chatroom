@@ -1,4 +1,4 @@
-services:
+﻿services:
   chatroom:
     build: .
     container_name: youyou-chatroom
@@ -10,6 +10,10 @@ services:
       MAX_USERS: ${MAX_USERS:-200}
       MAX_MESSAGES_PER_MINUTE: ${MAX_MESSAGES_PER_MINUTE:-24}
       HISTORY_LIMIT: ${HISTORY_LIMIT:-80}
+      MAX_IMAGE_MB: ${MAX_IMAGE_MB:-5}
+      MAX_FILE_KB: ${MAX_FILE_KB:-512}
+    volumes:
+      - chatroom-uploads:/app/uploads
     ports:
       - "${CHAT_BIND:-127.0.0.1}:${CHAT_PORT:-3000}:3000"
     healthcheck:
@@ -19,3 +23,6 @@ services:
       retries: 3
       start_period: 5s
     stop_grace_period: 15s
+
+volumes:
+  chatroom-uploads:

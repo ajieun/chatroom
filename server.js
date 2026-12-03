@@ -2,6 +2,7 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const { CATEGORIES, ROOMS, DEFAULT_ROOM_ID, ROOM_IDS, findRoom } = require('./rooms');
 
@@ -11,6 +12,10 @@ const PORT = Number(process.env.PORT || 3000);
 const MAX_USERS = Number(process.env.MAX_USERS || 200);
 const MAX_MESSAGES_PER_MINUTE = Number(process.env.MAX_MESSAGES_PER_MINUTE || 24);
 const historyLimit = Number(process.env.HISTORY_LIMIT || 80);
+const UPLOAD_DIR = process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR) : path.join(__dirname, 'uploads');
+const MAX_IMAGE_BYTES = Number(process.env.MAX_IMAGE_MB || 5) * 1024 * 1024;
+const MAX_FILE_BYTES = Number(process.env.MAX_FILE_KB || 512) * 1024;
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const rooms = new Map();
 const users = new Map();
 const history = new Map();
@@ -39,6 +44,19 @@ app.use(express.static(path.join(__dirname, 'public'), {
     res.setHeader('Cache-Control', 'no-cache');
   }
 }));
+app.use('/uploads', express.static(UPLOAD_DIR, {
+  maxAge: '7d',
+  immutable: true,
+  index: false,
+  setHeaders(res, filePath) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // 非图片一律作为附件下载，避免上传的 HTML/SVG 在本站域内执行脚本
+    if (!/\.(png|jpe?g|gif|webp)$/i.test(filePath)) {
+      res.setHeader('Content-Disposition', 'attachment');
+      res.setHeader('Content-Type', 'application/octet-stream');
+    }
+  }
+}));
 app.get('/health', (_req, res) => res.json({ ok: true, users: users.size, rooms: rooms.size }));
 app.get('/ready', (_req, res) => res.status(server.listening ? 200 : 503).json({ ready: server.listening }));
 app.get('/api/rooms', (_req, res) => {
@@ -48,9 +66,52 @@ app.get('/api/rooms', (_req, res) => {
   });
 });
 
+const TEXT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json', 'css', 'scss', 'html', 'htm', 'xml', 'py', 'java', 'c', 'h', 'cpp', 'hpp', 'go', 'rs', 'sh', 'bash', 'sql', 'yml', 'yaml', 'log', 'csv', 'ini', 'toml']);
+function detectImage(buffer) {
+  if (buffer.length > 8 && buffer[0] === 0x89 && buffer.subarray(1, 4).toString('ascii') === 'PNG') return 'png';
+  if (buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+  if (buffer.length > 6 && ['GIF87a', 'GIF89a'].includes(buffer.subarray(0, 6).toString('ascii'))) return 'gif';
+  if (buffer.length > 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
+  return null;
+}
+app.post('/api/upload', express.json({ limit: '8mb' }), (req, res) => {
+  const { name, data } = req.body || {};
+  if (typeof data !== 'string') return res.status(400).json({ ok: false, error: '缺少文件内容。' });
+  const match = data.match(/^data:[\w./+-]+;base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) return res.status(400).json({ ok: false, error: '文件格式不正确。' });
+  let buffer;
+  try { buffer = Buffer.from(match[1], 'base64'); } catch { return res.status(400).json({ ok: false, error: '文件解析失败。' }); }
+  const original = clean(String(name || '文件'), 80).replace(/[\\/:*?"|]/g, '_') || '文件';
+  const imageExt = detectImage(buffer);
+  let storedName, kind, mime;
+  if (imageExt) {
+    if (buffer.length > MAX_IMAGE_BYTES) return res.status(413).json({ ok: false, error: `图片不能超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB。` });
+    storedName = `${crypto.randomUUID()}.${imageExt}`;
+    kind = 'image';
+    mime = `image/${imageExt === 'jpg' ? 'jpeg' : imageExt}`;
+  } else {
+    const ext = (original.split('.').pop() || '').toLowerCase();
+    if (!TEXT_EXTENSIONS.has(ext)) return res.status(415).json({ ok: false, error: '仅支持图片或常见文本/代码文件。' });
+    if (buffer.length > MAX_FILE_BYTES) return res.status(413).json({ ok: false, error: `文件不能超过 ${Math.round(MAX_FILE_BYTES / 1024)}KB。` });
+    if (buffer.subarray(0, 4096).includes(0)) return res.status(415).json({ ok: false, error: '文件内容不是文本。' });
+    storedName = `${crypto.randomUUID()}.txt`;
+    kind = 'file';
+    mime = 'text/plain';
+  }
+  try { fs.writeFileSync(path.join(UPLOAD_DIR, storedName), buffer); } catch {
+    return res.status(500).json({ ok: false, error: '文件保存失败。' });
+  }
+  return res.json({ ok: true, url: `/uploads/${storedName}`, name: original, size: buffer.length, kind, mime });
+});
+
 function clean(value, max) {
   if (typeof value !== 'string') return '';
   return value.replace(/[<>\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+// 消息正文保留换行（代码块需要），但仍移除 HTML 尖括号与控制字符。
+function cleanMultiline(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n?/g, '\n').replace(/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 }
 function roomUsers(room) {
   return [...(rooms.get(room) || [])].map(id => users.get(id)).filter(Boolean)
@@ -111,17 +172,29 @@ io.on('connection', socket => {
 
   socket.on('chat', (payload = {}, ack) => {
     const user = users.get(socket.id), room = socket.data.room;
-    const text = clean(payload.text, 1000);
+    const format = payload.format === 'code' ? 'code' : 'text';
+    const text = cleanMultiline(payload.text, format === 'code' ? 4000 : 1000);
+    const image = typeof payload.image === 'string' && /^\/uploads\/[a-z0-9-]+\.(png|jpg|gif|webp)$/i.test(payload.image) ? payload.image : '';
+    let file = null;
+    if (payload.file && typeof payload.file.url === 'string' && /^\/uploads\/[a-z0-9-]+\.txt$/i.test(payload.file.url)) {
+      file = { url: payload.file.url, name: clean(payload.file.name, 80) || '文件.txt', size: Math.max(0, Math.min(Number(payload.file.size) || 0, 50 * 1024 * 1024)) };
+    }
     const reply = result => { if (typeof ack === 'function') ack(result); else if (!result.ok) sendError(socket, 'MESSAGE_REJECTED', result.error); };
     if (!user || !room) { reply({ ok: false, error: '请先加入聊天室。' }); return; }
-    if (!text) { reply({ ok: false, error: '消息不能为空。' }); return; }
+    if (!text && !image && !file) { reply({ ok: false, error: '消息不能为空。' }); return; }
     const now = Date.now();
     socket.data.rate = (socket.data.rate || []).filter(t => now - t < 60000);
     if (socket.data.rate.length >= MAX_MESSAGES_PER_MINUTE) {
       reply({ ok: false, error: '发送太频繁，请稍等片刻。' }); return;
     }
     socket.data.rate.push(now);
-    const message = { id: crypto.randomUUID(), room, user: { id: user.id, name: user.name, color: user.color }, text, time: new Date(now).toISOString() };
+    const type = image ? 'image' : file ? 'file' : format === 'code' ? 'code' : 'text';
+    const message = {
+      id: crypto.randomUUID(), room,
+      user: { id: user.id, name: user.name, color: user.color },
+      text, format, type, image, file,
+      time: new Date(now).toISOString()
+    };
     const list = history.get(room) || [];
     list.push(message);
     if (list.length > historyLimit) list.splice(0, list.length - historyLimit);

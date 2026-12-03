@@ -103,6 +103,7 @@ if [[ -n "$DOMAIN" ]]; then
 server {
   listen 80;
   server_name $DOMAIN;
+  client_max_body_size 8m;
   location /.well-known/acme-challenge/ { root /var/www/html; }
   location / {
     proxy_pass http://127.0.0.1:$PORT;

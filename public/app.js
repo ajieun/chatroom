@@ -1,9 +1,15 @@
 const socket = io({ reconnection: true, reconnectionDelay: 500, reconnectionDelayMax: 5000 });
 const $ = id => document.getElementById(id);
 const modal = $('join-modal'), input = $('message-input'), send = $('send-button'), voice = $('voice-button');
+const attachButton = $('attach-button'), codeButton = $('code-button'), fileInput = $('file-input');
+const attachmentBar = $('attachment-bar'), dropOverlay = $('drop-overlay');
 const STORAGE_NAME = 'youyou.name', STORAGE_ROOM = 'youyou.room';
 let myName = '', currentRoom = '', joined = false, recognition = null, listening = false, speechBuffer = '', messageCount = 0;
 let catalog = { categories: [], rooms: [] };
+let attachments = [], codeMode = false, uploading = 0;
+const MAX_ATTACHMENTS = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 512 * 1024;
 const MAX_RENDERED_MESSAGES = 250;
 
 function toast(text) { const el = $('toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2600); }
@@ -36,7 +42,20 @@ function openModal(editing = false) {
   $('name-input').select();
 }
 function closeModal() { modal.hidden = true; }
-function setComposerEnabled(enabled) { input.disabled = !enabled; send.disabled = !enabled; voice.disabled = !enabled; }
+function setComposerEnabled(enabled) {
+  input.disabled = !enabled; send.disabled = !enabled; voice.disabled = !enabled;
+  attachButton.disabled = !enabled; codeButton.disabled = !enabled;
+}
+function formatSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+function updateWelcomeState() {
+  const wrap = $('messages').closest('.messages-wrap');
+  if (wrap) wrap.classList.toggle('has-messages', $('messages').children.length > 0);
+}
 
 /* ---------- 聊天室目录与侧栏 ---------- */
 function renderRoomList(filter = '') {
@@ -83,6 +102,20 @@ async function loadCatalog() {
     return;
   }
   renderRoomList($('room-search').value);
+  renderMobileRoomSelect();
+}
+function renderMobileRoomSelect() {
+  const select = $('mobile-room-select'); if (!select) return;
+  select.replaceChildren();
+  catalog.categories.forEach(category => {
+    const group = document.createElement('optgroup'); group.label = `${category.emoji} ${category.name}`;
+    catalog.rooms.filter(room => room.category === category.id).forEach(room => {
+      const option = document.createElement('option'); option.value = room.id; option.textContent = room.name;
+      group.append(option);
+    });
+    select.append(group);
+  });
+  select.value = currentRoom;
 }
 function refreshRoomCounts() { loadCatalog(); }
 
@@ -97,6 +130,7 @@ function applyRoomHeader(roomId) {
     $('room-desc').textContent = room.desc;
     document.title = `${room.name} · 遇见`;
   }
+  const mobileSelect = $('mobile-room-select'); if (mobileSelect) mobileSelect.value = roomId;
   renderRoomList($('room-search').value);
 }
 function joinRoom(roomId) {
@@ -130,6 +164,7 @@ function switchRoom(roomId) {
   safeSet(STORAGE_ROOM, roomId);
   messageCount = 0;
   $('messages').replaceChildren();
+  updateWelcomeState();
   joinRoom(roomId);
 }
 
@@ -157,21 +192,156 @@ $('profile-button').addEventListener('click', () => {
 });
 modal.addEventListener('click', event => { if (event.target === modal && joined) closeModal(); });
 
-/* ---------- 消息发送 ---------- */
-function sendMessage() {
-  const text = input.value.trim(); if (!text || !joined) return;
+/* ---------- 附件上传 / 粘贴 / 拖拽 ---------- */
+function addAttachment(meta) {
+  if (attachments.length >= MAX_ATTACHMENTS) { toast(`一次最多发送 ${MAX_ATTACHMENTS} 个附件`); return; }
+  attachments.push(meta);
+  renderAttachments();
+}
+function removeAttachment(index) { attachments.splice(index, 1); renderAttachments(); }
+function renderAttachments() {
+  if (!attachments.length) { attachmentBar.hidden = true; attachmentBar.replaceChildren(); return; }
+  attachmentBar.hidden = false;
+  attachmentBar.replaceChildren();
+  attachments.forEach((item, index) => {
+    const chip = document.createElement('div'); chip.className = 'attachment-chip';
+    if (item.kind === 'image') {
+      const img = document.createElement('img'); img.src = item.url; img.alt = item.name; chip.append(img);
+    } else {
+      const icon = document.createElement('span'); icon.className = 'attach-icon'; icon.textContent = '📄'; chip.append(icon);
+    }
+    const name = document.createElement('span'); name.className = 'attach-name'; name.textContent = item.name; name.title = item.name;
+    const size = document.createElement('small'); size.textContent = formatSize(item.size);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×'; remove.title = '移除';
+    remove.addEventListener('click', () => removeAttachment(index));
+    chip.append(name, size, remove);
+    attachmentBar.append(chip);
+  });
+}
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error || new Error('读取失败'));
+    reader.readAsDataURL(file);
+  });
+}
+const TEXT_FILE_RE = /\.(txt|md|markdown|js|mjs|cjs|ts|tsx|jsx|json|css|scss|html|htm|xml|py|java|c|h|cpp|hpp|go|rs|sh|bash|sql|yml|yaml|log|csv|ini|toml)$/i;
+async function uploadOne(file) {
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name || '');
+  const limit = isImage ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+  if (file.size > limit) { toast(`${file.name} 超过 ${formatSize(limit)}，无法上传`); return null; }
+  if (!isImage && !TEXT_FILE_RE.test(file.name)) { toast('仅支持图片或常见文本/代码文件'); return null; }
+  let data;
+  try { data = await fileToDataUrl(file); } catch { toast('读取文件失败'); return null; }
+  try {
+    const response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name || '图片', data })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) { toast(result.error || '上传失败'); return null; }
+    return result;
+  } catch {
+    toast('上传失败，请检查网络');
+    return null;
+  }
+}
+async function handleFiles(files) {
+  if (!joined) { toast('请先加入聊天室'); return; }
+  const list = [...files].slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length));
+  if (!list.length) { toast(`一次最多发送 ${MAX_ATTACHMENTS} 个附件`); return; }
+  uploading += list.length;
   send.disabled = true;
-  socket.emit('chat', { text }, result => { send.disabled = !joined; if (!result?.ok) toast(result?.error || '发送失败，请重试'); });
-  input.value = ''; input.style.height = '38px'; input.focus();
+  for (const file of list) {
+    const meta = await uploadOne(file);
+    if (meta) addAttachment(meta);
+    uploading -= 1;
+  }
+  uploading = Math.max(0, uploading);
+  send.disabled = !joined;
+  input.focus();
+}
+
+/* ---------- 消息发送 ---------- */
+function setCodeMode(enabled) {
+  codeMode = Boolean(enabled);
+  codeButton.classList.toggle('active', codeMode);
+  input.placeholder = codeMode ? '粘贴或输入代码，将以代码块发送…' : '说点什么，开启一场有趣的对话…（可直接粘贴图片）';
+}
+async function sendMessage() {
+  if (!joined || uploading > 0) return;
+  const text = input.value.trim();
+  if (!text && !attachments.length) return;
+  send.disabled = true;
+  if (attachments.length) {
+    const list = attachments.slice();
+    attachments = [];
+    renderAttachments();
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      await new Promise(resolve => {
+        socket.emit('chat', {
+          text: i === 0 ? text : '',
+          image: item.kind === 'image' ? item.url : '',
+          file: item.kind === 'file' ? { url: item.url, name: item.name, size: item.size } : null
+        }, result => { if (!result?.ok) toast(result?.error || '发送失败，请重试'); resolve(); });
+      });
+    }
+  } else if (text) {
+    socket.emit('chat', { text, format: codeMode ? 'code' : 'text' }, result => {
+      if (!result?.ok) toast(result?.error || '发送失败，请重试');
+    });
+  }
+  input.value = ''; input.style.height = '38px'; setCodeMode(false);
+  send.disabled = !joined; input.focus();
 }
 send.addEventListener('click', sendMessage);
+attachButton.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { handleFiles(fileInput.files); fileInput.value = ''; });
+codeButton.addEventListener('click', () => setCodeMode(!codeMode));
 input.addEventListener('input', () => { input.style.height = '38px'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; });
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); } });
+
+function clipboardFiles(event) {
+  const items = event.clipboardData?.items || [];
+  const files = [];
+  for (const item of items) if (item.kind === 'file') { const file = item.getAsFile(); if (file) files.push(file); }
+  return files;
+}
+document.addEventListener('paste', event => {
+  if (!joined) return;
+  const files = clipboardFiles(event);
+  if (files.length) { event.preventDefault(); handleFiles(files); return; }
+  if (event.target === input) {
+    const text = event.clipboardData?.getData('text/plain') || '';
+    const fence = text.trim().match(/^```([\w+#.-]*)\r?\n([\s\S]*?)\r?\n```$/);
+    if (fence) { event.preventDefault(); input.value = fence[2]; setCodeMode(true); toast('已识别为代码块'); }
+  }
+});
+let dragDepth = 0;
+document.addEventListener('dragenter', event => {
+  if (!joined || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+  event.preventDefault(); dragDepth += 1; dropOverlay.hidden = false;
+});
+document.addEventListener('dragover', event => {
+  if (!joined) return;
+  if ([...(event.dataTransfer?.types || [])].includes('Files')) { event.preventDefault(); dropOverlay.hidden = false; }
+});
+document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dropOverlay.hidden = true; });
+document.addEventListener('drop', event => {
+  if (!joined) return;
+  const files = event.dataTransfer?.files;
+  if (files && files.length) { event.preventDefault(); dragDepth = 0; dropOverlay.hidden = true; handleFiles(files); }
+});
+
 document.querySelectorAll('.suggestions button').forEach(button => button.addEventListener('click', () => {
   if (!joined) { openModal(); return; }
   input.value = button.textContent; input.focus(); input.dispatchEvent(new Event('input'));
 }));
 $('room-search').addEventListener('input', event => renderRoomList(event.target.value));
+$('mobile-room-select').addEventListener('change', event => switchRoom(event.target.value));
 
 /* ---------- 渲染消息与成员 ---------- */
 function addMessage(message) {
@@ -181,10 +351,43 @@ function addMessage(message) {
   const meta = document.createElement('div'); meta.className = 'msg-meta';
   const name = document.createElement('span'); name.textContent = message.user.name;
   const time = document.createElement('time'); time.dateTime = message.time; time.textContent = new Date(message.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  const text = document.createElement('div'); text.className = 'msg-text'; text.textContent = message.text;
-  meta.append(name, time); bubble.append(meta, text); row.append(avatar, bubble); $('messages').append(row); messageCount++;
+  meta.append(name, time);
+  bubble.append(meta);
+
+  const type = message.type || (message.image ? 'image' : message.file ? 'file' : message.format === 'code' ? 'code' : 'text');
+  if (type === 'image' && message.image) {
+    const wrap = document.createElement('div'); wrap.className = 'msg-image';
+    const img = document.createElement('img'); img.src = message.image; img.alt = message.text || '图片'; img.loading = 'lazy';
+    img.addEventListener('click', () => window.open(message.image, '_blank', 'noopener'));
+    wrap.append(img); bubble.append(wrap);
+  } else if (type === 'file' && message.file) {
+    const link = document.createElement('a'); link.className = 'msg-file'; link.href = message.file.url; link.download = message.file.name || '文件';
+    const icon = document.createElement('span'); icon.className = 'file-icon'; icon.textContent = '📄';
+    const info = document.createElement('span');
+    const fileName = document.createElement('b'); fileName.textContent = message.file.name || '文件';
+    const fileSize = document.createElement('small'); fileSize.textContent = formatSize(message.file.size);
+    info.append(fileName, fileSize); link.append(icon, info); bubble.append(link);
+  } else if (type === 'code') {
+    const wrap = document.createElement('div'); wrap.className = 'msg-code-wrap';
+    const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'copy-code'; copy.textContent = '复制';
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(message.text); copy.textContent = '已复制'; setTimeout(() => { copy.textContent = '复制'; }, 1500); }
+      catch { toast('复制失败，请手动选择文本'); }
+    });
+    const pre = document.createElement('pre'); pre.className = 'msg-code';
+    const code = document.createElement('code'); code.textContent = message.text; pre.append(code);
+    wrap.append(copy, pre); bubble.append(wrap);
+  } else {
+    const text = document.createElement('div'); text.className = 'msg-text'; text.textContent = message.text; bubble.append(text);
+  }
+  if (type !== 'text' && message.text) {
+    const caption = document.createElement('div'); caption.className = 'msg-caption'; caption.textContent = message.text; bubble.append(caption);
+  }
+
+  row.append(avatar, bubble); $('messages').append(row); messageCount++;
   while (messageCount > MAX_RENDERED_MESSAGES) { const old = $('messages').querySelector('.message'); if (!old) break; old.remove(); messageCount--; }
   $('messages').scrollTop = $('messages').scrollHeight;
+  updateWelcomeState();
 }
 function renderPeople(people) {
   $('people-count').textContent = people.length;
@@ -199,7 +402,7 @@ function renderPeople(people) {
     info.append(name, state); row.append(avatar, info); list.append(row);
   });
 }
-function addNotice(text) { const note = document.createElement('div'); note.className = 'notice'; note.textContent = text; $('messages').append(note); $('messages').scrollTop = $('messages').scrollHeight; }
+function addNotice(text) { const note = document.createElement('div'); note.className = 'notice'; note.textContent = text; $('messages').append(note); $('messages').scrollTop = $('messages').scrollHeight; updateWelcomeState(); }
 
 /* ---------- Socket 事件 ---------- */
 socket.on('connect', () => {
@@ -217,6 +420,7 @@ socket.on('joined', data => {
   safeSet(STORAGE_ROOM, data.room);
   messageCount = 0;
   $('messages').replaceChildren();
+  updateWelcomeState();
   (data.history || []).forEach(addMessage);
   renderPeople(data.users || []);
   refreshRoomCounts();
