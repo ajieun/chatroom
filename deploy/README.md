@@ -51,4 +51,5 @@ sudo APP_DIR=/opt/youyou-chatroom bash /opt/youyou-chatroom/deploy/update.sh
 - 无域名模式会以明文 HTTP 暴露 `PORT`，且浏览器不把远程页面当作安全上下文，麦克风/语音输入不可用；拿到域名后带 `DOMAIN`/`EMAIL` 重跑即可切换为 HTTPS。
 - 加固建议：云安全组/`ufw` 只放行 SSH 与 80/443（HTTPS 模式），不要长期开放 3000 明文端口。
 - 脚本只操作本仓库的 compose 项目与名为 `youyou-chatroom` 的 Nginx 站点，不改动其他站点；升级前会自动备份同名 Nginx 配置。
-- 当前消息历史只存在内存，容器重启后会清空。
+- 服务端消息历史只存在内存（默认 80 条），容器重启后会清空；用户浏览器本地会用 IndexedDB 缓存聊天记录（每会话最多 500 条），可在头像菜单里清除。
+- 只有 IP、没有域名时，语音输入不可用（需要 HTTPS）；图片粘贴/压缩、复制、本地缓存、私信均可正常使用。
