@@ -32,4 +32,5 @@ else
 fi
 cd "$APP_DIR"
 [[ -f deploy/deploy.sh ]] || die '仓库中找不到 deploy/deploy.sh'
-DOMAIN="$DOMAIN" EMAIL="$EMAIL" PORT="$PORT" APP_DIR="$APP_DIR" bash deploy/deploy.sh
+# 代码已由本脚本拉取到 APP_DIR，因此传空的 REPO_URL 让 deploy.sh 直接使用当前克隆目录
+REPO_URL='' DOMAIN="$DOMAIN" EMAIL="$EMAIL" PORT="$PORT" APP_DIR="$APP_DIR" bash deploy/deploy.sh
