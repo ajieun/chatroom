@@ -11,7 +11,7 @@ services:
       MAX_MESSAGES_PER_MINUTE: ${MAX_MESSAGES_PER_MINUTE:-24}
       HISTORY_LIMIT: ${HISTORY_LIMIT:-80}
     ports:
-      - "127.0.0.1:${CHAT_PORT:-3000}:3000"
+      - "${CHAT_BIND:-127.0.0.1}:${CHAT_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s

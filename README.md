@@ -1,61 +1,75 @@
 # 遇见 · 自托管交友聊天室
 
-轻量中文聊天室 MVP：昵称加入、公共房间实时文字聊天、在线成员、浏览器语音输入转文字。服务端使用 Node.js + Express + Socket.IO；Docker Compose 部署。适合个人/小型社群试运行。
+轻量中文聊天室 MVP：昵称加入、公共房间实时文字聊天、在线成员、浏览器语音输入转文字。服务端使用 Node.js + Express + Socket.IO；Docker Compose 部署。适合个人或小型社群试运行。
 
-> 当前不含账号、私聊、匹配、举报处理或运营后台，昵称不验证身份，聊天历史只保存在内存。正式公开运营前必须补齐账号与滥用治理、隐私和未成年人保护等流程。
+> 当前不含账号、私聊、匹配、举报处理或运营后台；昵称不验证身份，聊天历史只保存在内存。正式公开运营前必须补齐账号、内容治理、隐私和未成年人保护等流程。
 
-## GitHub 仓库初始化
+## 本地 Git 仓库与推送到 GitHub
 
-在本地先建立 Git 仓库并提交，然后在 GitHub 新建空仓库（不勾选 README/license），关联推送：
+本目录已经是初始化好的 Git 仓库（`main` 分支，忽略 `node_modules` 与 `.env`，含 CI 工作流）。在 GitHub 新建**空仓库**（不要勾选 README / .gitignore / license），然后：
 
 ```bash
-git init -b main
-git add .
-git commit -m "Initial self-hosted chatroom"
-git remote add origin https://github.com/你的用户名/仓库名.git
+git remote add origin https://github.com/你的用户名/你的仓库名.git
 git push -u origin main
 ```
 
-`.gitignore` 已排除 `node_modules`、`.env` 等运行文件，仓库包含 CI 工作流。
+已设置过 origin 时用 `git remote set-url origin <新地址>`。推送前可用 `git log --oneline`、`git status` 确认。
 
-## Ubuntu 服务器一键部署（从 GitHub 克隆）
+## 服务器部署（Ubuntu 22.04 / 24.04）
 
-**前提：**Ubuntu 22.04/24.04 x86_64/arm64；服务器 80/443 端口可访问；GitHub 仓库公开，或服务器已配置可读私有仓库的 SSH Deploy Key。脚本会以 root 安装 Docker，且如提供域名还会安装 Nginx/Certbot；先确认服务器中没有会被覆盖的同名 Nginx 站点配置。DNS A/AAAA 记录须指向服务器。
+**前提**
 
-推荐用域名和 HTTPS：
+- root 权限，可访问 `apt`。
+- GitHub 仓库可被服务器读取：公开仓库用 `https`；私有仓库需预先配置可读该仓库的 SSH key 与 `known_hosts`。
+- HTTPS 方案要求：域名 A/AAAA 已指向服务器，80/443 对公网开放。
+
+### 推荐流程：克隆后执行部署脚本
+
+```bash
+git clone https://github.com/你的用户名/你的仓库名.git
+cd 你的仓库名
+
+# 有域名：自动装 Docker + Nginx + Let's Encrypt 证书
+sudo DOMAIN=chat.example.com EMAIL=you@example.com bash deploy/deploy.sh
+
+# 暂无域名：明文 HTTP 直连 IP:3000
+sudo bash deploy/deploy.sh
+```
+
+脚本会校验操作系统，安装 Docker Engine 与 Compose 插件，生成 `600` 权限的 `.env`（首次）、构建启动容器，并等到容器内 `/ready` 与宿主机 `/health` 都通过。指定 `DOMAIN` 时安装 Nginx（带 WebSocket 升级头；同名站点先备份），指定 `EMAIL` 时用 Certbot 申请 Let's Encrypt 证书并开启 HTTPS 跳转。
+
+### 备选：从 raw GitHub 一键引导
 
 ```bash
 sudo -i
-apt-get update && apt-get install -y curl
-curl -fsSL https://raw.githubusercontent.com/你的用户名/仓库名/main/deploy/install.sh -o /tmp/chatroom-install.sh
-REPO_URL=https://github.com/你的用户名/仓库名.git \
-DOMAIN=chat.example.com EMAIL=admin@example.com \
-bash /tmp/chatroom-install.sh
+curl -fsSL https://raw.githubusercontent.com/你的用户名/你的仓库名/main/deploy/install.sh -o /tmp/install.sh
+REPO_URL=https://github.com/你的用户名/你的仓库名.git \
+DOMAIN=chat.example.com EMAIL=you@example.com \
+bash /tmp/install.sh
 ```
 
-私有仓库请预先在服务器配置 SSH key/known_hosts，将 `REPO_URL` 换成 `git@github.com:用户名/仓库名.git`；安装脚本支持 HTTPS/SSH GitHub clone，但脚本引导 URL 本身需可下载。
+### 无域名时的限制（重要）
 
-首次部署会：安装 Docker Engine 与 Compose 插件、克隆代码到 `/opt/youyou-chatroom`、生成权限为 600 的 `.env`（已有 `.env` 不覆盖）、构建启动容器并等待健康检查。设置 `DOMAIN` 时还会配置 Nginx WebSocket 反向代理；提供 `EMAIL` 后自动申请 Let's Encrypt 证书并启用 HTTPS 重定向。证书签发要求 DNS 已生效且外网可访问 80/443。
+无域名模式把应用以**明文 HTTP** 发布到 `<公网IP>:3000`（`CHAT_BIND=0.0.0.0`），需要放行该端口（如 `ufw allow 3000/tcp` 与云安全组）。浏览器不会把远程 HTTP 页面视为安全上下文，**麦克风/语音输入会被禁用**，只有文字聊天可用；聊天内容也是明文传输。
 
-### 无域名试运行
+要启用语音，准备一个域名解析到本机，然后执行：
 
 ```bash
-sudo -i
-REPO_URL=https://github.com/你的用户名/仓库名.git bash /path/to/deploy/install.sh
+sudo DOMAIN=chat.example.com EMAIL=you@example.com bash deploy/deploy.sh
 ```
 
-服务只绑定 `127.0.0.1:3000`。无域名模式不会开放公网 HTTP；需自行安装/配置 HTTPS 反向代理。语音识别需安全上下文，生产环境不要直接暴露 HTTP。
+脚本会把绑定地址切回 `127.0.0.1` 并配置 HTTPS。
 
-### 更新已部署版本
+### 更新与运维
 
 ```bash
 sudo APP_DIR=/opt/youyou-chatroom bash /opt/youyou-chatroom/deploy/update.sh
 ```
 
-或手动：`cd /opt/youyou-chatroom && git pull --ff-only && docker compose up -d --build`。查看状态/日志：
+（在克隆目录内可直接 `sudo bash deploy/update.sh`。）等价于 `git pull --ff-only && docker compose up -d --build`。常用命令：
 
 ```bash
-cd /opt/youyou-chatroom
+cd 你的仓库名
 docker compose ps
 docker compose logs -f --tail=100
 curl -fsS http://127.0.0.1:3000/health
@@ -63,26 +77,27 @@ curl -fsS http://127.0.0.1:3000/health
 
 ## 配置说明
 
-初始环境文件模板为 `.env.example`。常用值：`CHAT_PORT`（本机反代端口，默认 3000）、`MAX_USERS`（默认 200）、`MAX_MESSAGES_PER_MINUTE`（默认 24）、`HISTORY_LIMIT`（默认 80）、`CORS_ORIGIN`（仅跨域部署时使用精确来源，逗号分隔）。部署脚本只在首次创建 `.env` 时写入默认值，后续升级保留服务器现有配置。
+模板见 `.env.example`：`CHAT_BIND`（默认 `127.0.0.1`；无域名模式由脚本改为 `0.0.0.0`）、`CHAT_PORT`（默认 3000）、`MAX_USERS`（200）、`MAX_MESSAGES_PER_MINUTE`（24）、`HISTORY_LIMIT`（80）、`CORS_ORIGIN`（同源部署无需设置，仅独立前端域名时填写）。脚本每次部署同步 `CHAT_BIND`/`CHAT_PORT`，其余配置保留服务器现值。
 
-聊天最近最多保留 80 条仅在进程内存；容器重启后消息丢失。服务器防火墙只需开放 SSH、HTTP/HTTPS；不需开放应用的 3000 端口。
+消息历史最多 80 条且仅在内存，容器重启即清空。HTTPS 部署时防火墙只需放行 SSH 与 80/443。
 
 ## 开发与验证
 
 Node.js 20+：
 
 ```bash
-npm ci
+npm install
 npm run check
 npm test
 npm start
 ```
 
-应用地址 `http://localhost:3000`；健康检查 `/health`，就绪检查 `/ready`。语音输入使用浏览器 Web Speech API；浏览器支持各异，部分实现会将音频提交到浏览器厂商服务，不是离线识别。
+访问 `http://localhost:3000`；`/health`、`/ready` 用于探活。语音输入基于浏览器 Web Speech API，支持度因浏览器而异，部分实现会把音频交给浏览器厂商的服务，并非离线识别。
 
-## 部署脚本
+## 目录
 
-- `deploy/install.sh`：服务器首次执行，拉取仓库并调用部署流程。
-- `deploy/deploy.sh`：安装 Docker、启动服务、可选配置 Nginx + HTTPS。
-- `deploy/update.sh`：安全快进更新并重建服务。
-- `deploy/nginx.conf.template`：反向代理参考模板。
+- `deploy/deploy.sh`：部署主脚本（Docker + 可选 Nginx/HTTPS）。
+- `deploy/install.sh`：从 GitHub 拉取后调用部署主脚本。
+- `deploy/update.sh`：拉取更新并重建容器。
+- `deploy/README.md`：脚本参数与注意事项。
+- `deploy/nginx.conf.template`：反向代理配置参考。
