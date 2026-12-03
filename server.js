@@ -208,6 +208,13 @@ io.on('connection', socket => {
 });
 
 server.listen(PORT, '0.0.0.0', () => console.log(`Youyou chat listening on 0.0.0.0:${PORT} (${ROOMS.length} rooms / ${ROOM_IDS.size} ids)`));
+// 上传请求体过大或 JSON 解析失败时也返回 JSON，方便前端提示
+app.use((err, _req, res, _next) => {
+  if (!err) return;
+  if (err.type === 'entity.too.large') return res.status(413).json({ ok: false, error: '文件过大，最大 8MB。' });
+  console.error('request error:', err.message);
+  return res.status(400).json({ ok: false, error: '请求格式不正确。' });
+});
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => server.close(() => process.exit(0)));
 }
