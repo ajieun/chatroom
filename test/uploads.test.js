@@ -102,6 +102,14 @@ test('图片与代码消息可实时广播，图片 URL 会校验', async () => 
   assert.equal(receivedCode.type, 'code');
   assert.match(receivedCode.text, /console\.log/);
 
+  // 上传接口不可用时前端会回退成内嵌 data URL，服务端必须接受小图内嵌
+  const inlineMessage = once(bob, 'chat');
+  const ackInline = await emitAck(alice, 'chat', { text: '内嵌图', image: PNG_1X1 });
+  assert.equal(ackInline.ok, true);
+  const receivedInline = await inlineMessage;
+  assert.equal(receivedInline.type, 'image');
+  assert.match(receivedInline.image, /^data:image\/png;base64,/);
+
   const ackBad = await emitAck(alice, 'chat', { image: 'https://evil.example/x.png' });
   assert.equal(ackBad.ok, false);
 

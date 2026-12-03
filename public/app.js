@@ -227,8 +227,35 @@ function fileToDataUrl(file) {
   });
 }
 const TEXT_FILE_RE = /\.(txt|md|markdown|js|mjs|cjs|ts|tsx|jsx|json|css|scss|html|htm|xml|py|java|c|h|cpp|hpp|go|rs|sh|bash|sql|yml|yaml|log|csv|ini|toml)$/i;
-async function uploadOne(file) {
+async function prepareImage(file) {
   const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name || '');
+  if (!isImage) return file;
+  // 动图/未知格式不压缩；浏览器能解码的常见位图超过 800KB 时压缩到最长边 1600px
+  if (!/^image\/(png|jpe?g|webp)$/i.test(file.type)) return file;
+  if (file.size <= 800 * 1024) return file;
+  if (typeof window.createImageBitmap !== 'function') return file;
+  let bitmap;
+  try { bitmap = await window.createImageBitmap(file); } catch { return file; }
+  try {
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    if (!blob || blob.size >= file.size) return file;
+    const base = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+    return new File([blob], `${base}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
+  } catch { return file; }
+  finally { if (bitmap && bitmap.close) bitmap.close(); }
+}
+async function uploadPrepared(file) {
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name || '');
+  const supportedImage = /^image\/(png|jpe?g|gif|webp)$/i.test(file.type) || /\.(png|jpe?g|gif|webp)$/i.test(file.name || '');
+  if (isImage && !supportedImage) { toast('暂不支持该图片格式，请转成 JPG/PNG 后发送'); return null; }
   const limit = isImage ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
   if (file.size > limit) { toast(`${file.name} 超过 ${formatSize(limit)}，无法上传`); return null; }
   if (!isImage && !TEXT_FILE_RE.test(file.name)) { toast('仅支持图片或常见文本/代码文件'); return null; }
@@ -240,6 +267,7 @@ async function uploadOne(file) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: file.name || '图片', data })
     });
+    if (response.status === 404) { toast('服务器版本过旧，请重新部署后上传图片'); return null; }
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) { toast(result.error || '上传失败'); return null; }
     return result;
@@ -254,8 +282,16 @@ async function handleFiles(files) {
   if (!list.length) { toast(`一次最多发送 ${MAX_ATTACHMENTS} 个附件`); return; }
   uploading += list.length;
   send.disabled = true;
-  for (const file of list) {
-    const meta = await uploadOne(file);
+  for (const original of list) {
+    const file = await prepareImage(original);
+    let meta = await uploadPrepared(file);
+    // 上传接口不可用时，小图片直接内嵌发送（服务端支持 data URL）
+    if (!meta && file.type.startsWith('image/') && file.size <= 320 * 1024) {
+      try {
+        const data = await fileToDataUrl(file);
+        meta = { ok: true, url: data, name: file.name || '图片', size: file.size, kind: 'image', fallback: true };
+      } catch { /* 忽略回退失败 */ }
+    }
     if (meta) addAttachment(meta);
     uploading -= 1;
   }

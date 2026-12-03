@@ -16,13 +16,14 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR)
 const MAX_IMAGE_BYTES = Number(process.env.MAX_IMAGE_MB || 5) * 1024 * 1024;
 const MAX_FILE_BYTES = Number(process.env.MAX_FILE_KB || 512) * 1024;
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+try { fs.accessSync(UPLOAD_DIR, fs.constants.W_OK); } catch { console.warn(`[warn] 上传目录不可写：${UPLOAD_DIR}`); }
 const rooms = new Map();
 const users = new Map();
 const history = new Map();
 const origins = (process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
 const io = new Server(server, {
   cors: origins.length ? { origin: origins } : undefined,
-  maxHttpBufferSize: 16 * 1024,
+  maxHttpBufferSize: 1024 * 1024,
   pingInterval: 25000,
   pingTimeout: 20000
 });
@@ -174,7 +175,9 @@ io.on('connection', socket => {
     const user = users.get(socket.id), room = socket.data.room;
     const format = payload.format === 'code' ? 'code' : 'text';
     const text = cleanMultiline(payload.text, format === 'code' ? 4000 : 1000);
-    const image = typeof payload.image === 'string' && /^\/uploads\/[a-z0-9-]+\.(png|jpg|gif|webp)$/i.test(payload.image) ? payload.image : '';
+    const uploadedImage = typeof payload.image === 'string' && /^\/uploads\/[a-z0-9-]+\.(png|jpg|gif|webp)$/i.test(payload.image);
+    const inlineImage = typeof payload.image === 'string' && /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(payload.image) && payload.image.length <= 600 * 1024;
+    const image = uploadedImage || inlineImage ? payload.image : '';
     let file = null;
     if (payload.file && typeof payload.file.url === 'string' && /^\/uploads\/[a-z0-9-]+\.txt$/i.test(payload.file.url)) {
       file = { url: payload.file.url, name: clean(payload.file.name, 80) || '文件.txt', size: Math.max(0, Math.min(Number(payload.file.size) || 0, 50 * 1024 * 1024)) };

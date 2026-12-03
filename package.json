@@ -1,6 +1,6 @@
 ﻿{
   "name": "youyou-chatroom",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Self-hosted Chinese social chat MVP",
   "engines": { "node": ">=20" },

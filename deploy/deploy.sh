@@ -82,6 +82,8 @@ chmod 600 .env
 
 log '构建并启动容器'
 docker compose up -d --build --remove-orphans
+# 命名卷首次挂载可能是 root 所有，确保 node 用户能写入上传目录
+docker compose exec -T -u root chatroom sh -c 'mkdir -p /app/uploads && chown -R node:node /app/uploads' >/dev/null 2>&1 || true
 healthy=0
 for _ in $(seq 1 30); do
   if docker compose exec -T chatroom node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then healthy=1; break; fi
@@ -103,7 +105,7 @@ if [[ -n "$DOMAIN" ]]; then
 server {
   listen 80;
   server_name $DOMAIN;
-  client_max_body_size 8m;
+  client_max_body_size 16m;
   location /.well-known/acme-challenge/ { root /var/www/html; }
   location / {
     proxy_pass http://127.0.0.1:$PORT;

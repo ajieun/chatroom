@@ -13,7 +13,7 @@ const baseHtml = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
   .replace(/<link rel="stylesheet" href="\/style\.css[^"]*">/, `<style>${css}</style>`);
 const appJs = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
 
-function makePage(storage = {}, cookies = {}) {
+function makePage(storage = {}, cookies = {}, options = {}) {
   const handlers = {};
   const emitted = [];
   const socket = {
@@ -34,12 +34,13 @@ function makePage(storage = {}, cookies = {}) {
   const dom = new JSDOM(baseHtml, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
   w.io = () => socket;
-  w.fetch = async (url, options) => {
+  w.fetch = async (url, fetchOptions) => {
     if (String(url).includes('/api/rooms')) {
       return { ok: true, json: async () => ({ categories: catalog.CATEGORIES, rooms: catalog.ROOMS.map(r => ({ ...r, online: 0 })) }) };
     }
     if (String(url).includes('/api/upload')) {
-      const body = JSON.parse(options.body);
+      if (options.uploadFail) return { ok: false, status: 500, json: async () => ({ ok: false, error: '文件保存失败。' }) };
+      const body = JSON.parse(fetchOptions.body);
       const isImage = String(body.data).startsWith('data:image/');
       return { ok: true, json: async () => ({ ok: true, url: isImage ? '/uploads/test-image.png' : '/uploads/test-file.txt', name: body.name, size: 128, kind: isImage ? 'image' : 'file' }) };
     }
@@ -131,4 +132,21 @@ test('图片、代码、文件消息渲染与粘贴上传', async () => {
   await tick(120);
   assert.ok(emitted.some(e => e.event === 'chat' && e.payload.image === '/uploads/test-image.png'), '应发送图片消息');
   assert.equal(w.document.querySelectorAll('.attachment-chip').length, 0, '发送后附件栏清空');
+});
+
+test('上传接口失败时小图片回退为内嵌 data URL 发送', async () => {
+  const page = makePage({ 'youyou.name': '晚风', 'youyou.room': 'hello' }, {}, { uploadFail: true });
+  await tick(100);
+  const { w, emitted } = page;
+  const png = new w.File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'fallback.png', { type: 'image/png' });
+  const paste = new w.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => png }], getData: () => '' } });
+  w.document.dispatchEvent(paste);
+  await tick(150);
+  assert.equal(w.document.querySelectorAll('.attachment-chip').length, 1, '上传失败后仍应有内嵌附件');
+  w.document.getElementById('send-button').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await tick(80);
+  const sent = emitted.find(e => e.event === 'chat' && e.payload.image);
+  assert.ok(sent, '应发送图片消息');
+  assert.match(sent.payload.image, /^data:image\/png;base64,/);
 });
