@@ -30,7 +30,15 @@ app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   next();
 });
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0 }));
+app.use(express.static(path.join(__dirname, 'public'), {
+  etag: true,
+  lastModified: true,
+  maxAge: 0,
+  setHeaders(res, filePath) {
+    // 前端资源每次协商缓存，部署后无需强刷即可拿到新版本
+    res.setHeader('Cache-Control', 'no-cache');
+  }
+}));
 app.get('/health', (_req, res) => res.json({ ok: true, users: users.size, rooms: rooms.size }));
 app.get('/ready', (_req, res) => res.status(server.listening ? 200 : 503).json({ ready: server.listening }));
 app.get('/api/rooms', (_req, res) => {

@@ -9,10 +9,32 @@ const MAX_RENDERED_MESSAGES = 250;
 function toast(text) { const el = $('toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2600); }
 function initials(name) { return [...(name || '?')].slice(0, 1).join('') || '?'; }
 function updateConnection(online, text) { $('connection-state').textContent = text; $('connection-state').classList.toggle('is-offline', !online); }
-function safeGet(key) { try { return localStorage.getItem(key) || ''; } catch { return ''; } }
-function safeSet(key, value) { try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ } }
+function readCookie(name) {
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const item = part.trim();
+    if (item.startsWith(prefix)) {
+      try { return decodeURIComponent(item.slice(prefix.length)); } catch { return ''; }
+    }
+  }
+  return '';
+}
+function safeGet(key) {
+  try { const value = localStorage.getItem(key); if (value) return value; } catch { /* 隐私模式回退 cookie */ }
+  return readCookie(key);
+}
+function safeSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ }
+  document.cookie = `${key}=${encodeURIComponent(value)}; path=/; max-age=31536000; SameSite=Lax`;
+}
 function roomById(id) { return catalog.rooms.find(room => room.id === id); }
-function openModal() { modal.hidden = false; $('name-input').focus(); $('name-input').select(); }
+function openModal(editing = false) {
+  $('join-title').textContent = editing ? '想换个昵称吗' : '来认识一些新朋友吧';
+  $('join-subtitle').textContent = editing ? '修改后其他朋友会看到新昵称。' : '选一个你喜欢的称呼，轻松加入聊天室。';
+  modal.hidden = false;
+  $('name-input').focus();
+  $('name-input').select();
+}
 function closeModal() { modal.hidden = true; }
 function setComposerEnabled(enabled) { input.disabled = !enabled; send.disabled = !enabled; voice.disabled = !enabled; }
 
@@ -130,8 +152,8 @@ $('name-input').addEventListener('keydown', event => {
 });
 $('adult-consent').addEventListener('change', event => { if (event.target.checked) $('name-input').focus(); });
 $('profile-button').addEventListener('click', () => {
-  if (!joined) { openModal(); return; }
-  toast(`你好，${myName}，祝你聊得愉快 ♡`);
+  $('name-input').value = myName || $('name-input').value;
+  openModal(Boolean(myName));
 });
 modal.addEventListener('click', event => { if (event.target === modal && joined) closeModal(); });
 
@@ -238,12 +260,13 @@ if (SpeechRecognition) {
   const savedRoom = safeGet(STORAGE_ROOM) || 'hello';
   applyRoomHeader(roomById(savedRoom) ? savedRoom : 'hello');
   if (savedName) {
+    // 有历史记录：直接进入，不再弹昵称框
     myName = savedName;
     $('name-input').value = savedName;
     $('my-name').textContent = myName;
     $('my-avatar').textContent = initials(myName);
     $('adult-consent').checked = true;
-    // socket 可能尚未连接：joinRoom 会等待 connect 事件后再自动加入
+    closeModal();
     joinRoom(savedRoom);
   } else {
     openModal();
